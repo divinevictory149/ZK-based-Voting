@@ -1,0 +1,236 @@
+(define-constant CONTRACT_OWNER tx-sender)
+
+(define-constant ERR_UNAUTHORIZED (err u100))
+(define-constant ERR_POLL_NOT_FOUND (err u101))
+(define-constant ERR_POLL_ENDED (err u102))
+(define-constant ERR_ALREADY_VOTED (err u103))
+(define-constant ERR_INVALID_OPTION (err u104))
+(define-constant ERR_POLL_ACTIVE (err u105))
+(define-constant ERR_INVALID_COMMITMENT (err u106))
+(define-constant ERR_REVEAL_PERIOD_ENDED (err u107))
+(define-constant ERR_VOTING_PERIOD_ACTIVE (err u108))
+
+(define-data-var poll-nonce uint u0)
+
+(define-map polls uint {
+    title: (string-utf8 256),
+    options: (list 10 (string-utf8 128)),
+    end-block: uint,
+    reveal-end-block: uint,
+    creator: principal,
+    total-votes: uint,
+    finalized: bool
+})
+
+(define-map poll-results uint (list 10 uint))
+
+(define-map vote-commitments { poll-id: uint, voter: principal } {
+    commitment: (buff 32),
+    revealed: bool
+})
+
+(define-map voter-nullifiers uint (list 1000 (buff 32)))
+
+(define-map registered-voters uint (list 1000 principal))
+
+(define-private (generate-commitment (vote-option uint) (nonce (buff 32)))
+    (keccak256 (concat (unwrap-panic (to-consensus-buff? vote-option)) nonce))
+)
+
+(define-private (verify-commitment (commitment (buff 32)) (vote-option uint) (nonce (buff 32)))
+    (is-eq commitment (generate-commitment vote-option nonce))
+)
+
+(define-private (is-registered-voter (poll-id uint) (voter principal))
+    (match (map-get? registered-voters poll-id)
+        voter-list (is-some (index-of voter-list voter))
+        false
+    )
+)
+
+(define-private (add-nullifier (poll-id uint) (nullifier (buff 32)))
+    (let ((current-nullifiers (default-to (list) (map-get? voter-nullifiers poll-id))))
+        (map-set voter-nullifiers poll-id (unwrap-panic (as-max-len? (append current-nullifiers nullifier) u1000)))
+    )
+)
+
+(define-private (is-nullifier-used (poll-id uint) (nullifier (buff 32)))
+    (match (map-get? voter-nullifiers poll-id)
+        nullifier-list (is-some (index-of nullifier-list nullifier))
+        false
+    )
+)
+
+(define-private (increment-vote-count (poll-id uint) (option-index uint))
+    (let ((current-results (default-to (list u0 u0 u0 u0 u0 u0 u0 u0 u0 u0) (map-get? poll-results poll-id))))
+        (map-set poll-results poll-id 
+            (unwrap-panic (replace-at? current-results option-index 
+                (+ (unwrap-panic (element-at? current-results option-index)) u1)
+            ))
+        )
+    )
+)
+
+(define-read-only (get-poll (poll-id uint))
+    (map-get? polls poll-id)
+)
+
+(define-read-only (get-poll-results (poll-id uint))
+    (map-get? poll-results poll-id)
+)
+
+(define-read-only (get-commitment (poll-id uint) (voter principal))
+    (map-get? vote-commitments { poll-id: poll-id, voter: voter })
+)
+
+(define-read-only (get-registered-voters (poll-id uint))
+    (map-get? registered-voters poll-id)
+)
+
+(define-read-only (has-voted (poll-id uint) (voter principal))
+    (match (map-get? vote-commitments { poll-id: poll-id, voter: voter })
+        commitment-data (get revealed commitment-data)
+        false
+    )
+)
+
+(define-read-only (is-poll-active (poll-id uint))
+    (match (map-get? polls poll-id)
+        poll-data (and (<= block-height (get end-block poll-data)) (not (get finalized poll-data)))
+        false
+    )
+)
+
+(define-read-only (is-reveal-period (poll-id uint))
+    (match (map-get? polls poll-id)
+        poll-data (and 
+            (> block-height (get end-block poll-data))
+            (<= block-height (get reveal-end-block poll-data))
+            (not (get finalized poll-data))
+        )
+        false
+    )
+)
+
+(define-public (create-poll (title (string-utf8 256)) 
+                           (options (list 10 (string-utf8 128)))
+                           (duration uint)
+                           (reveal-duration uint)
+                           (voters (list 1000 principal)))
+    (let ((poll-id (var-get poll-nonce)))
+        (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+        (map-set polls poll-id {
+            title: title,
+            options: options,
+            end-block: (+ block-height duration),
+            reveal-end-block: (+ block-height duration reveal-duration),
+            creator: tx-sender,
+            total-votes: u0,
+            finalized: false
+        })
+        (map-set registered-voters poll-id voters)
+        (map-set poll-results poll-id (list u0 u0 u0 u0 u0 u0 u0 u0 u0 u0))
+        (var-set poll-nonce (+ poll-id u1))
+        (ok poll-id)
+    )
+)
+
+(define-public (register-additional-voters (poll-id uint) (new-voters (list 100 principal)))
+    (let ((poll-data (unwrap! (map-get? polls poll-id) ERR_POLL_NOT_FOUND))
+          (current-voters (default-to (list) (map-get? registered-voters poll-id))))
+        (asserts! (is-eq tx-sender (get creator poll-data)) ERR_UNAUTHORIZED)
+        (asserts! (is-poll-active poll-id) ERR_POLL_ENDED)
+        (map-set registered-voters poll-id 
+            (unwrap-panic (as-max-len? (concat current-voters new-voters) u1000))
+        )
+        (ok true)
+    )
+)
+
+(define-public (commit-vote (poll-id uint) (commitment (buff 32)))
+    (let ((poll-data (unwrap! (map-get? polls poll-id) ERR_POLL_NOT_FOUND)))
+        (asserts! (is-poll-active poll-id) ERR_POLL_ENDED)
+        (asserts! (is-registered-voter poll-id tx-sender) ERR_UNAUTHORIZED)
+        (asserts! (is-none (map-get? vote-commitments { poll-id: poll-id, voter: tx-sender })) ERR_ALREADY_VOTED)
+        (asserts! (> (len commitment) u0) ERR_INVALID_COMMITMENT)
+        
+        (map-set vote-commitments { poll-id: poll-id, voter: tx-sender } {
+            commitment: commitment,
+            revealed: false
+        })
+        (ok true)
+    )
+)
+
+(define-public (reveal-vote (poll-id uint) 
+                           (vote-option uint) 
+                           (nonce (buff 32))
+                           (nullifier (buff 32)))
+    (let ((poll-data (unwrap! (map-get? polls poll-id) ERR_POLL_NOT_FOUND))
+          (commitment-data (unwrap! (map-get? vote-commitments { poll-id: poll-id, voter: tx-sender }) ERR_UNAUTHORIZED))
+          (options-len (len (get options poll-data))))
+        
+        (asserts! (is-reveal-period poll-id) ERR_VOTING_PERIOD_ACTIVE)
+        (asserts! (not (get revealed commitment-data)) ERR_ALREADY_VOTED)
+        (asserts! (< vote-option options-len) ERR_INVALID_OPTION)
+        (asserts! (not (is-nullifier-used poll-id nullifier)) ERR_ALREADY_VOTED)
+        (asserts! (verify-commitment (get commitment commitment-data) vote-option nonce) ERR_INVALID_COMMITMENT)
+        
+        (map-set vote-commitments { poll-id: poll-id, voter: tx-sender } 
+            (merge commitment-data { revealed: true })
+        )
+        (add-nullifier poll-id nullifier)
+        (increment-vote-count poll-id vote-option)
+        
+        (map-set polls poll-id 
+            (merge poll-data { total-votes: (+ (get total-votes poll-data) u1) })
+        )
+        (ok true)
+    )
+)
+
+(define-public (finalize-poll (poll-id uint))
+    (let ((poll-data (unwrap! (map-get? polls poll-id) ERR_POLL_NOT_FOUND)))
+        (asserts! (is-eq tx-sender (get creator poll-data)) ERR_UNAUTHORIZED)
+        (asserts! (> block-height (get reveal-end-block poll-data)) ERR_REVEAL_PERIOD_ENDED)
+        (asserts! (not (get finalized poll-data)) ERR_POLL_ACTIVE)
+        
+        (map-set polls poll-id (merge poll-data { finalized: true }))
+        (ok true)
+    )
+)
+
+(define-public (emergency-end-poll (poll-id uint))
+    (let ((poll-data (unwrap! (map-get? polls poll-id) ERR_POLL_NOT_FOUND)))
+        (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+        (asserts! (not (get finalized poll-data)) ERR_POLL_ACTIVE)
+        
+        (map-set polls poll-id (merge poll-data { 
+            finalized: true,
+            end-block: block-height,
+            reveal-end-block: block-height
+        }))
+        (ok true)
+    )
+)
+
+(define-read-only (get-poll-status (poll-id uint))
+    (match (map-get? polls poll-id)
+        poll-data 
+            (if (get finalized poll-data)
+                "finalized"
+                (if (<= block-height (get end-block poll-data))
+                    "voting"
+                    (if (<= block-height (get reveal-end-block poll-data))
+                        "revealing"
+                        "ended"
+                    )
+                )
+            )
+        "not-found"
+    )
+)
+
+(define-read-only (get-current-poll-id)
+    (var-get poll-nonce)
+)

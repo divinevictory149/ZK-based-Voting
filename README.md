@@ -10,6 +10,7 @@ A privacy-preserving voting system built on Stacks blockchain using Clarity smar
 - 👥 **Voter Registration**: Only registered voters can participate
 - 📊 **Verifiable Results**: All votes are cryptographically verifiable
 - 🚨 **Emergency Controls**: Contract owner can emergency-end polls if needed
+- 🤝 **Vote Delegation**: Delegate voting power to trusted representatives with circular delegation protection
 
 ## 🏗️ Contract Architecture
 
@@ -19,6 +20,7 @@ A privacy-preserving voting system built on Stacks blockchain using Clarity smar
 - **Nullifier System**: Prevents double voting using unique nullifiers per vote
 - **Voter Registration**: Whitelist-based voter eligibility
 - **Multi-Phase Voting**: Separate voting and revealing periods
+- **Delegation System**: Transfer voting power to representatives with anti-circular protection
 
 ### Data Structures
 
@@ -27,6 +29,8 @@ A privacy-preserving voting system built on Stacks blockchain using Clarity smar
 - `vote-commitments`: Encrypted voter commitments
 - `voter-nullifiers`: Used nullifiers to prevent double-voting
 - `registered-voters`: Eligible voters for each poll
+- `vote-delegations`: Delegation mappings between delegators and delegates
+- `delegation-power`: Tracks accumulated voting power per delegate
 
 ## 🚀 Usage
 
@@ -60,10 +64,30 @@ A privacy-preserving voting system built on Stacks blockchain using Clarity smar
     0x9876543210...)  ;; unique nullifier
 ```
 
+### Delegating Voting Power
+
+```clarity
+(contract-call? .zk-based-voting delegate-vote 
+    u0  ;; poll-id
+    'ST1DELEGATE)  ;; delegate principal
+```
+
+### Revoking Delegation
+
+```clarity
+(contract-call? .zk-based-voting revoke-delegation u0)
+```
+
 ### Checking Results
 
 ```clarity
 (contract-call? .zk-based-voting get-poll-results u0)
+```
+
+### Checking Voting Power
+
+```clarity
+(contract-call? .zk-based-voting get-total-voting-power u0 'ST1VOTER)
 ```
 
 ## 📋 Contract Functions
@@ -78,6 +102,8 @@ A privacy-preserving voting system built on Stacks blockchain using Clarity smar
 | `reveal-vote` | Reveal vote with proof of commitment |
 | `finalize-poll` | Mark poll as complete after reveal period |
 | `emergency-end-poll` | Emergency poll termination (owner only) |
+| `delegate-vote` | Delegate voting power to another voter |
+| `revoke-delegation` | Revoke active delegation |
 
 ### Read-Only Functions  
 
@@ -92,6 +118,9 @@ A privacy-preserving voting system built on Stacks blockchain using Clarity smar
 | `is-reveal-period` | Check if poll is in reveal phase |
 | `get-poll-status` | Get current poll status |
 | `get-current-poll-id` | Get next poll ID counter |
+| `get-delegation` | Get delegation info for a voter |
+| `get-delegation-power` | Get accumulated delegated power |
+| `get-total-voting-power` | Get total voting power (own + delegated) |
 
 ## 🔐 Privacy Features
 
@@ -105,6 +134,13 @@ Each vote must include a unique nullifier to prevent double-spending:
 ```
 nullifier = keccak256(voter_secret || poll_id)
 ```
+
+### Delegation System
+Voters can delegate their voting power to trusted representatives:
+- **Delegated votes** count with multiplier when delegate reveals their vote
+- **Circular delegation prevention** ensures no A→B→A loops
+- **Revocable** at any time during voting period
+- **Weighted voting** automatically applied during reveal phase
 
 ## 🏃‍♂️ Quick Start
 
@@ -179,6 +215,10 @@ clarinet test
 | u106 | ERR_INVALID_COMMITMENT | Commitment verification failed |
 | u107 | ERR_REVEAL_PERIOD_ENDED | Too late to reveal |
 | u108 | ERR_VOTING_PERIOD_ACTIVE | Still in voting phase |
+| u109 | ERR_SELF_DELEGATION | Cannot delegate to yourself |
+| u110 | ERR_CIRCULAR_DELEGATION | Circular delegation detected |
+| u111 | ERR_DELEGATE_NOT_REGISTERED | Delegate not registered voter |
+| u112 | ERR_NO_DELEGATION | No active delegation found |
 
 ## 📄 License
 

@@ -13,6 +13,7 @@
 (define-constant ERR_CIRCULAR_DELEGATION (err u110))
 (define-constant ERR_DELEGATE_NOT_REGISTERED (err u111))
 (define-constant ERR_NO_DELEGATION (err u112))
+(define-constant ERR_POLL_PAUSED (err u113))
 
 (define-data-var poll-nonce uint u0)
 
@@ -23,7 +24,8 @@
     reveal-end-block: uint,
     creator: principal,
     total-votes: uint,
-    finalized: bool
+    finalized: bool,
+    paused: bool
 })
 
 (define-map poll-results uint (list 10 uint))
@@ -162,7 +164,8 @@
             reveal-end-block: (+ block-height duration reveal-duration),
             creator: tx-sender,
             total-votes: u0,
-            finalized: false
+            finalized: false,
+            paused: false
         })
         (map-set registered-voters poll-id voters)
         (map-set poll-results poll-id (list u0 u0 u0 u0 u0 u0 u0 u0 u0 u0))
@@ -186,6 +189,7 @@
 (define-public (commit-vote (poll-id uint) (commitment (buff 32)))
     (let ((poll-data (unwrap! (map-get? polls poll-id) ERR_POLL_NOT_FOUND)))
         (asserts! (is-poll-active poll-id) ERR_POLL_ENDED)
+        (asserts! (not (get paused poll-data)) ERR_POLL_PAUSED)
         (asserts! (is-registered-voter poll-id tx-sender) ERR_UNAUTHORIZED)
         (asserts! (is-none (map-get? vote-commitments { poll-id: poll-id, voter: tx-sender })) ERR_ALREADY_VOTED)
         (asserts! (> (len commitment) u0) ERR_INVALID_COMMITMENT)
@@ -208,6 +212,7 @@
           (voting-power (get-voting-power poll-id tx-sender)))
         
         (asserts! (is-reveal-period poll-id) ERR_VOTING_PERIOD_ACTIVE)
+        (asserts! (not (get paused poll-data)) ERR_POLL_PAUSED)
         (asserts! (not (get revealed commitment-data)) ERR_ALREADY_VOTED)
         (asserts! (< vote-option options-len) ERR_INVALID_OPTION)
         (asserts! (not (is-nullifier-used poll-id nullifier)) ERR_ALREADY_VOTED)
@@ -222,6 +227,24 @@
         (map-set polls poll-id 
             (merge poll-data { total-votes: (+ (get total-votes poll-data) voting-power) })
         )
+        (ok true)
+    )
+)
+
+(define-public (pause-poll (poll-id uint))
+    (let ((poll-data (unwrap! (map-get? polls poll-id) ERR_POLL_NOT_FOUND)))
+        (asserts! (is-eq tx-sender (get creator poll-data)) ERR_UNAUTHORIZED)
+        (asserts! (not (get finalized poll-data)) ERR_POLL_ACTIVE)
+        (map-set polls poll-id (merge poll-data { paused: true }))
+        (ok true)
+    )
+)
+
+(define-public (unpause-poll (poll-id uint))
+    (let ((poll-data (unwrap! (map-get? polls poll-id) ERR_POLL_NOT_FOUND)))
+        (asserts! (is-eq tx-sender (get creator poll-data)) ERR_UNAUTHORIZED)
+        (asserts! (not (get finalized poll-data)) ERR_POLL_ACTIVE)
+        (map-set polls poll-id (merge poll-data { paused: false }))
         (ok true)
     )
 )

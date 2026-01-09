@@ -14,6 +14,7 @@
 (define-constant ERR_DELEGATE_NOT_REGISTERED (err u111))
 (define-constant ERR_NO_DELEGATION (err u112))
 (define-constant ERR_POLL_PAUSED (err u113))
+(define-constant ERR_QUORUM_NOT_MET (err u114))
 
 (define-data-var poll-nonce uint u0)
 
@@ -24,6 +25,7 @@
     reveal-end-block: uint,
     creator: principal,
     total-votes: uint,
+    quorum: uint,
     finalized: bool,
     paused: bool
 })
@@ -117,6 +119,20 @@
     (map-get? poll-results poll-id)
 )
 
+(define-read-only (get-quorum (poll-id uint))
+    (match (map-get? polls poll-id)
+        poll-data (get quorum poll-data)
+        u0
+    )
+)
+
+(define-read-only (is-quorum-met (poll-id uint))
+    (match (map-get? polls poll-id)
+        poll-data (or (is-eq (get quorum poll-data) u0) (>= (get total-votes poll-data) (get quorum poll-data)))
+        false
+    )
+)
+
 (define-read-only (get-commitment (poll-id uint) (voter principal))
     (map-get? vote-commitments { poll-id: poll-id, voter: voter })
 )
@@ -164,6 +180,7 @@
             reveal-end-block: (+ block-height duration reveal-duration),
             creator: tx-sender,
             total-votes: u0,
+            quorum: u0,
             finalized: false,
             paused: false
         })
@@ -249,11 +266,21 @@
     )
 )
 
+(define-public (set-quorum (poll-id uint) (quorum uint))
+    (let ((poll-data (unwrap! (map-get? polls poll-id) ERR_POLL_NOT_FOUND)))
+        (asserts! (is-eq tx-sender (get creator poll-data)) ERR_UNAUTHORIZED)
+        (asserts! (not (get finalized poll-data)) ERR_POLL_ACTIVE)
+        (map-set polls poll-id (merge poll-data { quorum: quorum }))
+        (ok true)
+    )
+)
+
 (define-public (finalize-poll (poll-id uint))
     (let ((poll-data (unwrap! (map-get? polls poll-id) ERR_POLL_NOT_FOUND)))
         (asserts! (is-eq tx-sender (get creator poll-data)) ERR_UNAUTHORIZED)
         (asserts! (> block-height (get reveal-end-block poll-data)) ERR_REVEAL_PERIOD_ENDED)
         (asserts! (not (get finalized poll-data)) ERR_POLL_ACTIVE)
+        (asserts! (or (is-eq (get quorum poll-data) u0) (>= (get total-votes poll-data) (get quorum poll-data))) ERR_QUORUM_NOT_MET)
         
         (map-set polls poll-id (merge poll-data { finalized: true }))
         (ok true)

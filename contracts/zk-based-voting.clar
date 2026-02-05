@@ -15,6 +15,8 @@
 (define-constant ERR_NO_DELEGATION (err u112))
 (define-constant ERR_POLL_PAUSED (err u113))
 (define-constant ERR_QUORUM_NOT_MET (err u114))
+(define-constant ERR_POLL_FINALIZED (err u115))
+(define-constant ERR_INVALID_EXTENSION (err u116))
 
 (define-data-var poll-nonce uint u0)
 
@@ -395,5 +397,20 @@
             )
             (ok true)
         )
+    )
+)
+
+(define-public (extend-poll (poll-id uint) (extension uint))
+    (let ((poll-data (unwrap! (map-get? polls poll-id) ERR_POLL_NOT_FOUND)))
+        (asserts! (is-eq tx-sender (get creator poll-data)) ERR_UNAUTHORIZED)
+        (asserts! (not (get finalized poll-data)) ERR_POLL_FINALIZED)
+        (asserts! (<= block-height (get end-block poll-data)) ERR_POLL_ENDED)
+        (asserts! (> extension u0) ERR_INVALID_EXTENSION)
+        
+        (map-set polls poll-id (merge poll-data { 
+            end-block: (+ (get end-block poll-data) extension),
+            reveal-end-block: (+ (get reveal-end-block poll-data) extension)
+        }))
+        (ok true)
     )
 )

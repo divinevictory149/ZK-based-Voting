@@ -17,8 +17,11 @@
 (define-constant ERR_QUORUM_NOT_MET (err u114))
 (define-constant ERR_POLL_FINALIZED (err u115))
 (define-constant ERR_INVALID_EXTENSION (err u116))
+(define-constant ERR_POLL_CANCELED (err u117))
 
 (define-data-var poll-nonce uint u0)
+
+(define-map canceled-polls uint bool)
 
 (define-map polls uint {
     title: (string-utf8 256),
@@ -152,7 +155,11 @@
 
 (define-read-only (is-poll-active (poll-id uint))
     (match (map-get? polls poll-id)
-        poll-data (and (<= block-height (get end-block poll-data)) (not (get finalized poll-data)))
+        poll-data (and 
+            (<= block-height (get end-block poll-data)) 
+            (not (get finalized poll-data))
+            (not (default-to false (map-get? canceled-polls poll-id)))
+        )
         false
     )
 )
@@ -163,9 +170,14 @@
             (> block-height (get end-block poll-data))
             (<= block-height (get reveal-end-block poll-data))
             (not (get finalized poll-data))
+            (not (default-to false (map-get? canceled-polls poll-id)))
         )
         false
     )
+)
+
+(define-read-only (is-poll-canceled (poll-id uint))
+    (default-to false (map-get? canceled-polls poll-id))
 )
 
 (define-public (create-poll (title (string-utf8 256)) 
@@ -306,17 +318,30 @@
 (define-read-only (get-poll-status (poll-id uint))
     (match (map-get? polls poll-id)
         poll-data 
-            (if (get finalized poll-data)
-                "finalized"
-                (if (<= block-height (get end-block poll-data))
-                    "voting"
-                    (if (<= block-height (get reveal-end-block poll-data))
-                        "revealing"
-                        "ended"
+            (if (is-poll-canceled poll-id)
+                "canceled"
+                (if (get finalized poll-data)
+                    "finalized"
+                    (if (<= block-height (get end-block poll-data))
+                        "voting"
+                        (if (<= block-height (get reveal-end-block poll-data))
+                            "revealing"
+                            "ended"
+                        )
                     )
                 )
             )
         "not-found"
+    )
+)
+
+(define-public (cancel-poll (poll-id uint))
+    (let ((poll-data (unwrap! (map-get? polls poll-id) ERR_POLL_NOT_FOUND)))
+        (asserts! (or (is-eq tx-sender (get creator poll-data)) (is-eq tx-sender CONTRACT_OWNER)) ERR_UNAUTHORIZED)
+        (asserts! (not (get finalized poll-data)) ERR_POLL_FINALIZED)
+        (asserts! (not (is-poll-canceled poll-id)) ERR_POLL_CANCELED)
+        (map-set canceled-polls poll-id true)
+        (ok true)
     )
 )
 
